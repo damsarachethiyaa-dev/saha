@@ -105,6 +105,10 @@ export class Store {
   async append(id: string, changes: { author: string; update: Update }[], from: string): Promise<number> {
     const client = await this.#pool.connect();
     let broken: Error | undefined;
+    // The pool only watches connections that nobody uses. If this one dies between two queries and nobody
+    // listens, Node.js stops the whole server.
+    const died = (e: Error) => { broken = e; };
+    client.on("error", died);
     try {
       await client.query("BEGIN");
       const { rows } = await client.query("UPDATE documents SET last_seq = last_seq + $2 WHERE id = $1 RETURNING last_seq", [id, changes.length]);
@@ -121,6 +125,7 @@ export class Store {
       await client.query("ROLLBACK").catch(() => undefined);
       throw e;
     } finally {
+      client.off("error", died);
       client.release(broken);
     }
   }

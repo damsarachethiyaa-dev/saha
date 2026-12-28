@@ -14,7 +14,11 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "@types/ws": "^8.18.2",
+    "pg": "^8.23.1",
     "typescript": "^7.1.2",
+    "ws": "^8.23.4",
     "yjs": "^13.6.33"
   }
 }

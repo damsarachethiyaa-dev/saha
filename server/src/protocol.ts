@@ -38,7 +38,7 @@ export type FromServer =
   | { t: "refused"; why: "NOT_FOUND" | "READ_ONLY" | "BAD_MESSAGE" | "TOO_LONG" }
   | { t: "pong" };
 
-export const LIMITS = { textAtOnce: 200_000, documentLength: 1_000_000, partsAtOnce: 20_000, message: 2_000, name: 40 };
+export const LIMITS = { textAtOnce: 1_000_000, documentLength: 1_000_000, partsAtOnce: 100_000, message: 2_000, name: 40 };
 
 const isNumber = (x: unknown, max = 2 ** 48): x is number => Number.isInteger(x) && (x as number) >= 0 && (x as number) <= max;
 const isId = (x: unknown): x is Id => Array.isArray(x) && x.length === 2 && isNumber(x[0]) && isNumber(x[1]);
