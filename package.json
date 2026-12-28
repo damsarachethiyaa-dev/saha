@@ -1,0 +1,20 @@
+{
+  "name": "saha",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "crdt",
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "check": "tsc --noEmit -p crdt && tsc --noEmit -p server && tsc --noEmit -p web",
+    "test": "node --test crdt/test/*.test.ts",
+    "bench": "node crdt/test/bench.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2",
+    "yjs": "^13.6.33"
+  }
+}
