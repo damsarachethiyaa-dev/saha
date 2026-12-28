@@ -80,3 +80,7 @@ Open http://localhost:8099 in two windows.
 - Deleted letters leave a small mark behind in the document, as in every CRDT of this kind.
 - The number of new documents per visitor is counted in each server's memory.
 - Text only: no pictures, tables or comments.
+
+## Licence
+
+[MIT](LICENSE). You may use, change and share the code, as long as the copyright notice stays with it.
