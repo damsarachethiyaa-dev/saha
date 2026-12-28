@@ -31,6 +31,11 @@ test("quick typing is undone together", () => {
   assert.equal(doc.toString(), "quick");
   mine.undo();
   assert.equal(doc.toString(), "");
+  mine.edit(0, 0, "one", 20_000);
+  mine.separate();
+  mine.edit(3, 3, " two", 20_001);
+  mine.undo();
+  assert.equal(doc.toString(), "one");
 });
 
 test("undo never touches what others typed", () => {

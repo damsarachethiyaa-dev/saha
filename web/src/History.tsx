@@ -47,7 +47,7 @@ export function History({ documentKey, live, onClose }: { documentKey: string; l
     // A normal change on top, so what is there now can also be brought back.
     const now = live.doc.toString();
     const { start, end, middle } = difference(now, text);
-    live.edit([{ from: start, to: now.length - end, text: middle }]);
+    live.replace(start, now.length - end, middle);
     onClose();
   };
   const { start, end } = difference(before, text);

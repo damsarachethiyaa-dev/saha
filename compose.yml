@@ -1,0 +1,50 @@
+# Two servers, one database and a gateway in front, on one computer:
+#   docker compose up -d --build --wait      then open http://localhost:8099
+name: saha
+
+x-server: &server
+  image: saha
+  restart: unless-stopped
+  mem_limit: 512m
+  environment:
+    DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:-only-on-this-computer}@postgres:5432/postgres
+    TRUST_PROXY: "true"
+    NEW_DOCUMENTS_PER_MINUTE: ${NEW_DOCUMENTS_PER_MINUTE:-20}
+  depends_on:
+    postgres: { condition: service_healthy }
+  healthcheck:
+    test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:4600/api/health >/dev/null"]
+    interval: 3s
+    retries: 20
+
+services:
+  postgres: # no port is opened: only the two servers can reach it
+    image: postgres:18.7-alpine
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-only-on-this-computer}
+    volumes: ["data:/var/lib/postgresql"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 2s
+      retries: 30
+
+  one:
+    <<: *server
+    build: .
+  two:
+    <<: *server
+
+  gateway:
+    image: nginxinc/nginx-unprivileged:1.31-alpine
+    restart: unless-stopped
+    mem_limit: 64m
+    volumes: ["./deploy/gateway.conf:/etc/nginx/conf.d/default.conf:ro"]
+    ports: ["127.0.0.1:8099:8080"]
+    depends_on:
+      one: { condition: service_healthy }
+      two: { condition: service_healthy }
+
+volumes:
+  data:

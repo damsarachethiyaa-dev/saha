@@ -94,6 +94,14 @@ export class Live {
     for (const { from, to, text } of changes.toReversed()) this.#send(this.undo.edit(from, to, text, now));
   }
 
+  /** A change that does not come from the editor, so the editor has to be told too. */
+  replace(from: number, to: number, text: string): void {
+    this.undo.separate();
+    this.edit([{ from, to, text }]);
+    this.undo.separate();
+    this.onChange([{ from, to, insert: text }]);
+  }
+
   reverse(which: "undo" | "redo"): void {
     const done = this.undo[which]();
     if (!done) return;

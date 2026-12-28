@@ -53,6 +53,11 @@ export class UndoStack {
     return { ins, del };
   }
 
+  /** The next change starts a new step, even if it comes quickly. */
+  separate(): void {
+    this.#lastAt = -Infinity;
+  }
+
   undo(): { update: Update; changes: Change[] } | null {
     return this.#reverse(this.#undo, this.#redo);
   }
