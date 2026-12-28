@@ -1,4 +1,4 @@
-import { TextDoc, type Update } from "@saha/crdt";
+import { type Deletion, type Insertion, TextDoc, type Update } from "@saha/crdt";
 import { type Cursor, type FromServer, LIMITS, type Person } from "./protocol.ts";
 import type { Store } from "./store.ts";
 
@@ -9,6 +9,8 @@ export interface Member {
   cursor: Cursor | null;
   canEdit: boolean;
   send(message: FromServer): void;
+  /** For a message that goes to many people: it is turned into text only once. */
+  sendText(text: string): void;
 }
 
 interface Waiting {
@@ -19,6 +21,7 @@ interface Waiting {
 
 const FORGET_AFTER = 15_000;
 const SNAPSHOT_EVERY = 500;
+const SAVE_EVERY = 25;
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 /** One open document on this server. */
@@ -37,6 +40,7 @@ export class Room {
   #writing = false;
   #reading: Promise<void> | null = null;
   #readAgain = false;
+  #catchingUp = false;
   #closed = false;
 
   private constructor(id: string, store: Store, server: string) {
@@ -62,16 +66,21 @@ export class Room {
     if (!this.#writing) void this.#write();
   }
 
-  /** Everything that arrives while one write runs goes into the next one. That keeps many typists cheap. */
+  /**
+   * The first change is saved at once. Everything that arrives in the 25 ms after that goes into the next
+   * write, and to everybody in one message. Without this, 50 typists keep a server fully busy.
+   */
   async #write(): Promise<void> {
     this.#writing = true;
     let pause = 100;
     while (this.#waiting.length > 0 && !this.#closed) {
       const batch = this.#waiting;
       this.#waiting = [];
+      const next = Date.now() + SAVE_EVERY;
       try {
         await this.#save(batch);
         pause = 100;
+        await sleep(Math.max(0, next - Date.now()));
       } catch (e) {
         // The database is away. Nobody was told "saved", so nothing is lost: try the same changes again.
         console.warn(`could not save, trying again: ${(e as Error).message}`);
@@ -85,26 +94,25 @@ export class Room {
 
   async #save(batch: Waiting[]): Promise<void> {
     // Somebody who came from another server may build on changes that this server has not heard of yet.
-    if (!batch.every((w) => this.doc.canApply(w.update))) await this.catchUp();
+    const first = this.doc.checker();
+    if (!batch.every((w) => first(w.update))) {
+      await this.#reading;
+      await this.#readNew();
+    }
     const fresh: { author: string; update: Update }[] = [];
     const accepted: Waiting[] = [];
     let length = this.doc.length;
-    // Changes in one batch may build on each other, so they are tried on a list that grows.
-    const known: Update = { ins: [], del: [] };
-    const all = known as { ins: Update["ins"][number][]; del: Update["del"][number][] };
+    const canApply = this.doc.checker();
     for (const w of batch) {
       const added = w.update.ins.reduce((sum, x) => sum + (x.s?.length ?? 0), 0);
-      const together = { ins: [...all.ins, ...w.update.ins], del: [...all.del, ...w.update.del] };
       if (added > LIMITS.textAtOnce || length + added > LIMITS.documentLength) {
         w.member.send({ t: "refused", why: "TOO_LONG" });
-      } else if (!this.doc.canApply(together)) {
+      } else if (!canApply(w.update)) {
         w.member.send({ t: "refused", why: "BAD_MESSAGE" });
       } else {
         const update = this.doc.onlyNew(w.update);
         if (update) {
           fresh.push({ author: w.member.name, update });
-          all.ins.push(...update.ins);
-          all.del.push(...update.del);
           length += added;
         }
         accepted.push(w);
@@ -114,44 +122,54 @@ export class Room {
       const last = await this.#store.append(this.id, fresh, this.#server);
       if (last - fresh.length === this.#seq) {
         this.#seq = last;
-        for (const { update } of fresh) this.#show(update);
+        this.#show(fresh.map((f) => f.update));
       } else {
-        // Another server saved something in between. Read it all in the right order.
-        await this.catchUp();
+        // Another server saved something in between. Read on until our own change, and not until nothing is
+        // new: while people type there is always something new, and nobody would ever hear "saved".
+        while (this.#seq < last) await this.#readNew();
       }
     }
     for (const w of accepted) w.member.send({ t: "saved", n: w.n });
     if (this.#seq - this.#snapshotSeq >= SNAPSHOT_EVERY) this.#takeSnapshot();
   }
 
-  #show(update: Update): void {
-    const fresh = this.doc.onlyNew(update);
-    if (!fresh) return;
-    this.doc.apply(fresh);
-    // Also to the person who typed it. For them nothing in it is new, so nothing happens.
-    this.#toAll({ t: "update", update: fresh });
+  #show(updates: Update[]): void {
+    const all: { ins: Insertion[]; del: Deletion[] } = { ins: [], del: [] };
+    for (const update of updates) {
+      const fresh = this.doc.onlyNew(update);
+      if (!fresh) continue;
+      this.doc.apply(fresh);
+      for (const x of fresh.ins) all.ins.push(x);
+      for (const x of fresh.del) all.del.push(x);
+    }
+    // One message for everything that was saved together, also to the people who typed it. For them nothing
+    // in their own part is new, so nothing happens.
+    if (all.ins.length + all.del.length > 0) this.#toAll({ t: "update", update: all });
   }
 
-  /** Reads what other servers saved. Two calls at once become one read, and one more after it. */
-  catchUp(): Promise<void> {
-    if (this.#reading) {
-      this.#readAgain = true;
-      return this.#reading;
-    }
-    this.#reading = (async () => {
-      try {
-        do {
-          this.#readAgain = false;
-          for (const { seq, update } of await this.#store.since(this.id, this.#seq)) {
-            if (seq <= this.#seq) continue;
-            this.#seq = seq;
-            this.#show(update);
-          }
-        } while (this.#readAgain);
-      } finally {
-        this.#reading = null;
+  /** Called when another server saved something. Many calls at once become one or two reads. */
+  async catchUp(): Promise<void> {
+    this.#readAgain = true;
+    if (this.#catchingUp) return;
+    this.#catchingUp = true;
+    try {
+      while (this.#readAgain) {
+        this.#readAgain = false;
+        await this.#readNew();
       }
-    })();
+    } finally {
+      this.#catchingUp = false;
+    }
+  }
+
+  /** One read of what is new. Only one runs at a time, so changes are always shown in their order. */
+  #readNew(): Promise<void> {
+    this.#reading ??= (async () => {
+      const later = (await this.#store.since(this.id, this.#seq)).filter((saved) => saved.seq > this.#seq);
+      if (later.length === 0) return;
+      this.#seq = later.at(-1)!.seq;
+      this.#show(later.map((saved) => saved.update));
+    })().finally(() => { this.#reading = null; });
     return this.#reading;
   }
 
@@ -223,7 +241,8 @@ export class Room {
   }
 
   #toAll(message: FromServer, except?: Member): void {
-    for (const member of this.members) if (member !== except) member.send(message);
+    const text = JSON.stringify(message);
+    for (const member of this.members) if (member !== except) member.sendText(text);
   }
 
   #tell(news: object): void {

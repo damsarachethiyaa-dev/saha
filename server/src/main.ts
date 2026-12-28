@@ -142,12 +142,13 @@ sockets.on("connection", (socket: WebSocket) => {
   // Messages are handled one after the other, although some of them wait for the database.
   let line: Promise<void> = Promise.resolve();
 
-  const send = (message: FromServer) => {
+  const sendText = (text: string) => {
     if (socket.readyState !== socket.OPEN) return;
     // Somebody whose connection is far too slow is cut off. They reconnect and get what they missed.
     if (socket.bufferedAmount > 16 * 1024 * 1024) return socket.terminate();
-    socket.send(JSON.stringify(message));
+    socket.send(text);
   };
+  const send = (message: FromServer) => sendText(JSON.stringify(message));
   const refuse = (why: (FromServer & { t: "refused" })["why"]) => {
     send({ t: "refused", why });
     socket.close(1008, why);
@@ -166,7 +167,7 @@ sockets.on("connection", (socket: WebSocket) => {
       if (socket.readyState !== socket.OPEN) return;
       // No waiting from here on, so no change can slip in between the welcome and joining.
       room = opened;
-      member = { client: message.client, name: message.name.trim(), color: message.color, cursor: null, canEdit: found.canEdit, send };
+      member = { client: message.client, name: message.name.trim(), color: message.color, cursor: null, canEdit: found.canEdit, send, sendText };
       send({ t: "welcome", canEdit: found.canEdit, viewKey: found.viewKey, version: opened.doc.version(), update: opened.doc.missing(message.version), people: opened.people(), messages });
       opened.join(member);
       return;

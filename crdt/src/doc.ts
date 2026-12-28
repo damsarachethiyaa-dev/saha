@@ -322,19 +322,32 @@ export class TextDoc {
 
   /** False if an update builds on characters that are neither here nor in the update itself. */
   canApply(update: Update): boolean {
-    const known = new Map<number, number>();
-    const end = (client: number) => known.get(client) ?? this.#known(client);
-    const has = (id: Id | null) => id === null || id[1] < end(id[0]);
-    let left = update.ins;
-    for (let before = -1; left.length > 0 && left.length !== before; ) {
-      before = left.length;
-      left = left.filter(({ i: [client, clock], l, r, s, n }) => {
-        if (clock > end(client) || !has(l) || !has(r)) return true;
-        known.set(client, Math.max(end(client), clock + (s?.length ?? n ?? 0)));
-        return false;
-      });
-    }
-    return left.length === 0 && update.del.every(({ i, n }) => i[1] + n <= end(i[0]));
+    return this.checker()(update);
+  }
+
+  /**
+   * Checks a line of updates that are not applied yet. Each one may build on those before it that passed.
+   * What passed is remembered, so nothing is looked at twice.
+   */
+  checker(): (update: Update) => boolean {
+    const passed = new Map<number, number>();
+    return (update) => {
+      const known = new Map<number, number>();
+      const end = (client: number) => known.get(client) ?? passed.get(client) ?? this.#known(client);
+      const has = (id: Id | null) => id === null || id[1] < end(id[0]);
+      let left = update.ins;
+      for (let before = -1; left.length > 0 && left.length !== before; ) {
+        before = left.length;
+        left = left.filter(({ i: [client, clock], l, r, s, n }) => {
+          if (clock > end(client) || !has(l) || !has(r)) return true;
+          known.set(client, Math.max(end(client), clock + (s?.length ?? n ?? 0)));
+          return false;
+        });
+      }
+      if (left.length > 0 || !update.del.every(({ i, n }) => i[1] + n <= end(i[0]))) return false;
+      for (const [client, clock] of known) passed.set(client, clock);
+      return true;
+    };
   }
 
   // ---- places that stay correct while others type ----

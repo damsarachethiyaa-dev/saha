@@ -170,6 +170,10 @@ test("only what is new is kept, and what cannot be applied is noticed", () => {
     assert.equal(copy.toString(), b.toString(), `seed ${seed}`);
     assert.equal(b.onlyNew(all), null, `seed ${seed}`);
   }
+  const check = new TextDoc(1).checker();
+  assert.equal(check({ ins: [{ i: [7, 0], l: null, r: null, s: "ab" }], del: [] }), true);
+  assert.equal(check({ ins: [{ i: [7, 3], l: [7, 2], r: null, s: "gap" }], del: [] }), false);
+  assert.equal(check({ ins: [{ i: [7, 2], l: [7, 1], r: null, s: "c" }], del: [{ i: [7, 0], n: 3 }] }), true);
   const doc = new TextDoc(1);
   assert.equal(doc.canApply({ ins: [{ i: [9, 0], l: [8, 3], r: null, s: "x" }], del: [] }), false);
   assert.equal(doc.canApply({ ins: [{ i: [9, 5], l: null, r: null, s: "x" }], del: [] }), false);
