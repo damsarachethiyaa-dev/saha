@@ -148,3 +148,30 @@ test("a cursor stays at its letter while others type", () => {
   assert.equal(a.indexOf([99, 0]), null);
   assert.equal(a.indexOf(null), 0);
 });
+
+test("only what is new is kept, and what cannot be applied is noticed", () => {
+  for (let seed = 1; seed <= 150; seed++) {
+    const r = random(seed * 6151);
+    const [a, b] = [new TextDoc(1), new TextDoc(2)];
+    for (let k = 0; k < 40; k++) {
+      const p = r.pick([a, b]);
+      if (r.next() < 0.7 || p.length === 0) p.insert(r.below(p.length + 1), r.word());
+      else p.delete(r.below(p.length), 1);
+      if (r.next() < 0.2) a.apply(b.missing(a.version()));
+      if (r.next() < 0.2) b.apply(a.missing(b.version()));
+    }
+    const all = a.missing();
+    assert.equal(b.canApply(all), true);
+    const fresh = b.onlyNew(all);
+    const copy = new TextDoc(3);
+    copy.apply(b.missing());
+    if (fresh) copy.apply(fresh);
+    b.apply(all);
+    assert.equal(copy.toString(), b.toString(), `seed ${seed}`);
+    assert.equal(b.onlyNew(all), null, `seed ${seed}`);
+  }
+  const doc = new TextDoc(1);
+  assert.equal(doc.canApply({ ins: [{ i: [9, 0], l: [8, 3], r: null, s: "x" }], del: [] }), false);
+  assert.equal(doc.canApply({ ins: [{ i: [9, 5], l: null, r: null, s: "x" }], del: [] }), false);
+  assert.equal(doc.canApply({ ins: [], del: [{ i: [9, 0], n: 1 }] }), false);
+});

@@ -300,6 +300,43 @@ export class TextDoc {
     return { ins, del };
   }
 
+  /** The parts of an update that are new here. null: all of it is known already. */
+  onlyNew(update: Update): Update | null {
+    const ins: Insertion[] = [];
+    const del: Deletion[] = [];
+    for (const insertion of update.ins) {
+      const [client, clock] = insertion.i;
+      const length = insertion.s?.length ?? insertion.n ?? 0;
+      const skip = this.#known(client) - clock;
+      if (skip >= length) continue;
+      if (skip <= 0) ins.push(insertion);
+      else ins.push({ i: [client, clock + skip], l: [client, clock + skip - 1], r: insertion.r, ...(insertion.s === undefined ? { n: length - skip } : { s: insertion.s.slice(skip) }) });
+    }
+    for (const { i: [client, clock], n } of update.del) {
+      const known = Math.max(0, Math.min(n, this.#known(client) - clock));
+      if (known > 0) for (const { ids } of this.visibleParts([{ i: [client, clock], n: known }])) pushRange(del, ids.i[0], ids.i[1], ids.n);
+      if (known < n) pushRange(del, client, clock + known, n - known);
+    }
+    return ins.length + del.length > 0 ? { ins, del } : null;
+  }
+
+  /** False if an update builds on characters that are neither here nor in the update itself. */
+  canApply(update: Update): boolean {
+    const known = new Map<number, number>();
+    const end = (client: number) => known.get(client) ?? this.#known(client);
+    const has = (id: Id | null) => id === null || id[1] < end(id[0]);
+    let left = update.ins;
+    for (let before = -1; left.length > 0 && left.length !== before; ) {
+      before = left.length;
+      left = left.filter(({ i: [client, clock], l, r, s, n }) => {
+        if (clock > end(client) || !has(l) || !has(r)) return true;
+        known.set(client, Math.max(end(client), clock + (s?.length ?? n ?? 0)));
+        return false;
+      });
+    }
+    return left.length === 0 && update.del.every(({ i, n }) => i[1] + n <= end(i[0]));
+  }
+
   // ---- places that stay correct while others type ----
 
   /** The character in front of a position. null: the start of the text. */
