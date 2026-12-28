@@ -5,6 +5,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzip } from "node:zlib";
+import type { Update } from "@saha/crdt";
 import { type WebSocket, WebSocketServer } from "ws";
 import { type FromServer, type Person, read } from "./protocol.ts";
 import { type Member, Room } from "./room.ts";
@@ -40,7 +41,7 @@ const stopListening = store.listen((news) => {
   if (news.from === server) return;
   const room = openRooms.get(String(news.id));
   if (!room) return;
-  if (news.t === "changed") room.catchUp().catch(() => undefined);
+  if (news.t === "changed") room.changedElsewhere(Number(news.last), (news.updates as Update[] | undefined) ?? null);
   else if (news.t === "person") room.movedElsewhere(news.person as Person);
   else if (news.t === "left") room.leftElsewhere(Number(news.client));
   else if (news.t === "message") room.saidElsewhere(String(news.message)).catch(() => undefined);
@@ -133,7 +134,9 @@ async function sendFile(pathname: string, response: ServerResponse): Promise<voi
 
 // ---- live connections ----
 
-const sockets = new WebSocketServer({ server: http, path: "/live", maxPayload: 8 * 1024 * 1024, perMessageDeflate: { threshold: 1024 } });
+// Compressing is done again for every person, so it is only worth it when somebody opens a long document.
+// The threshold is ignored without serverNoContextTakeover.
+const sockets = new WebSocketServer({ server: http, path: "/live", maxPayload: 8 * 1024 * 1024, perMessageDeflate: { threshold: 32 * 1024, serverNoContextTakeover: true } });
 
 sockets.on("connection", (socket: WebSocket) => {
   let room: Room | null = null;

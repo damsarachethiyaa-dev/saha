@@ -1,0 +1,4 @@
+{"documents":1,"peopleInEach":50,"seconds":20,"lettersTyped":6000,"lettersPerSecond":300,"savedWithinMs":{"p50":23,"p95":36,"p99":155},"sameTextForEverybody":true,"reconnects":0,"testProgramLateMs":19}
+{"documents":1,"peopleInEach":100,"seconds":20,"lettersTyped":12001,"lettersPerSecond":600,"savedWithinMs":{"p50":28,"p95":49,"p99":125},"sameTextForEverybody":true,"reconnects":0,"testProgramLateMs":19}
+{"documents":25,"peopleInEach":5,"seconds":20,"lettersTyped":15014,"lettersPerSecond":751,"savedWithinMs":{"p50":17,"p95":42,"p99":51},"sameTextForEverybody":true,"reconnects":0,"testProgramLateMs":18}
+{"documents":50,"peopleInEach":5,"seconds":20,"lettersTyped":30262,"lettersPerSecond":1513,"savedWithinMs":{"p50":19,"p95":48,"p99":69},"sameTextForEverybody":true,"reconnects":0,"testProgramLateMs":11}

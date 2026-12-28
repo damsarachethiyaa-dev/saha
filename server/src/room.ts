@@ -122,18 +122,21 @@ export class Room {
       const last = await this.#store.append(this.id, fresh, this.#server);
       if (last - fresh.length === this.#seq) {
         this.#seq = last;
-        this.#show(fresh.map((f) => f.update));
+        const writers = new Set(accepted.map((w) => w.member));
+        this.#show(fresh.map((f) => f.update), writers.size === 1 ? accepted[0]!.member : undefined);
       } else {
         // Another server saved something in between. Read on until our own change, and not until nothing is
         // new: while people type there is always something new, and nobody would ever hear "saved".
         while (this.#seq < last) await this.#readNew();
       }
     }
-    for (const w of accepted) w.member.send({ t: "saved", n: w.n });
+    // "Saved up to here", so the last number of each person is enough.
+    const upTo = new Map(accepted.map((w) => [w.member, w.n]));
+    for (const [member, n] of upTo) member.send({ t: "saved", n });
     if (this.#seq - this.#snapshotSeq >= SNAPSHOT_EVERY) this.#takeSnapshot();
   }
 
-  #show(updates: Update[]): void {
+  #show(updates: Update[], writer?: Member): void {
     const all: { ins: Insertion[]; del: Deletion[] } = { ins: [], del: [] };
     for (const update of updates) {
       const fresh = this.doc.onlyNew(update);
@@ -142,12 +145,23 @@ export class Room {
       for (const x of fresh.ins) all.ins.push(x);
       for (const x of fresh.del) all.del.push(x);
     }
-    // One message for everything that was saved together, also to the people who typed it. For them nothing
-    // in their own part is new, so nothing happens.
-    if (all.ins.length + all.del.length > 0) this.#toAll({ t: "update", update: all });
+    // One message for everything that was saved together. If several people wrote it, they all get it too.
+    // Their own part is not new to them, so nothing happens with it.
+    if (all.ins.length + all.del.length > 0) this.#toAll({ t: "update", update: all }, writer);
   }
 
-  /** Called when another server saved something. Many calls at once become one or two reads. */
+  /** Another server saved something, and sent it along if it was small. */
+  changedElsewhere(last: number, updates: Update[] | null): void {
+    if (last <= this.#seq) return;
+    if (updates && last - updates.length === this.#seq) {
+      this.#seq = last;
+      this.#show(updates);
+    } else {
+      this.catchUp().catch(() => undefined);
+    }
+  }
+
+  /** Called when something may have been missed. Many calls at once become one or two reads. */
   async catchUp(): Promise<void> {
     this.#readAgain = true;
     if (this.#catchingUp) return;
@@ -246,7 +260,7 @@ export class Room {
   }
 
   #tell(news: object): void {
-    this.#store.tell({ ...news, from: this.#server, id: this.id }).catch(() => undefined);
+    this.#store.tell({ ...news, from: this.#server, id: this.id });
   }
 }
 

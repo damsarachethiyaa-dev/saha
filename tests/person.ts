@@ -111,9 +111,11 @@ export class Person {
       this.#saved = this.#sent;
       if (m.canEdit) this.#send(this.doc.missing(m.version));
     } else if (m.t === "saved") {
-      const at = this.#sentAt.get(m.n);
-      if (at !== undefined) this.waits.push(performance.now() - at);
-      this.#sentAt.delete(m.n);
+      for (const [n, at] of this.#sentAt) {
+        if (n > m.n) break;
+        this.waits.push(performance.now() - at);
+        this.#sentAt.delete(n);
+      }
       this.#saved = Math.max(this.#saved, m.n);
     } else if (m.t === "update") this.doc.apply(m.update);
     else if (m.t === "person") this.people = [...this.people.filter((p) => p.client !== m.person.client), m.person];

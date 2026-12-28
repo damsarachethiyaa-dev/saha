@@ -29,7 +29,7 @@ export type FromClient =
 
 export type FromServer =
   | { t: "welcome"; canEdit: boolean; viewKey: string; version: Version; update: Update; people: Person[]; messages: Message[] }
-  /** Edit `n` is stored safely. */
+  /** Every edit up to `n` is stored safely. */
   | { t: "saved"; n: number }
   | { t: "update"; update: Update }
   | { t: "person"; person: Person }

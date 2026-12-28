@@ -14,6 +14,19 @@ export interface Saved {
   update: Update;
 }
 
+export interface Change {
+  author: string;
+  update: Update;
+}
+
+interface Append {
+  id: string;
+  changes: Change[];
+  from: string;
+  done: (last: number) => void;
+  failed: (e: unknown) => void;
+}
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS documents (
   id           uuid PRIMARY KEY DEFAULT uuidv7(),
@@ -46,10 +59,16 @@ CREATE INDEX IF NOT EXISTS messages_by_document ON messages (document_id, at);
 `;
 
 const CHANNEL = "saha";
+/** PostgreSQL allows 8000 bytes. */
+const NEWS_LIMIT = 7_800;
 
 export class Store {
   readonly #pool: pg.Pool;
   readonly #url: string;
+  #appends: Append[] = [];
+  #appending = false;
+  #news: string[] = [];
+  #telling = false;
 
   constructor(url: string) {
     this.#url = url;
@@ -94,40 +113,72 @@ export class Store {
   }
 
   async since(id: string, seq: number): Promise<Saved[]> {
-    const { rows } = await this.#pool.query("SELECT seq, body FROM updates WHERE document_id = $1 AND seq > $2 ORDER BY seq", [id, seq]);
+    const { rows } = await this.#pool.query({ name: "since", text: "SELECT seq, body FROM updates WHERE document_id = $1 AND seq > $2 ORDER BY seq", values: [id, seq] });
     return rows.map((r) => ({ seq: Number(r.seq), update: JSON.parse(r.body) }));
   }
 
+  /** Saves changes to one document and returns the number of the last one. */
+  append(id: string, changes: Change[], from: string): Promise<number> {
+    return new Promise<number>((done, failed) => {
+      this.#appends.push({ id, changes, from, done, failed });
+      if (!this.#appending) void this.#appendAll();
+    });
+  }
+
   /**
-   * Saves changes and tells the other servers, all in one transaction. The row of the document stays locked
-   * until the end, so numbers are given out without gaps and in the order in which they become visible.
+   * One save at a time, and everything that is waiting, for all documents, goes along with the next one.
+   * Each save waits for the disk once, no matter how many documents are in it.
    */
-  async append(id: string, changes: { author: string; update: Update }[], from: string): Promise<number> {
-    const client = await this.#pool.connect();
-    let broken: Error | undefined;
-    // The pool only watches connections that nobody uses. If this one dies between two queries and nobody
-    // listens, Node.js stops the whole server.
-    const died = (e: Error) => { broken = e; };
-    client.on("error", died);
-    try {
-      await client.query("BEGIN");
-      const { rows } = await client.query("UPDATE documents SET last_seq = last_seq + $2 WHERE id = $1 RETURNING last_seq", [id, changes.length]);
-      const last = Number(rows[0].last_seq);
-      await client.query(
-        `INSERT INTO updates (document_id, seq, author, body)
-         SELECT $1, $2::bigint + n, author, body FROM unnest($3::text[], $4::text[]) WITH ORDINALITY AS t (author, body, n)`,
-        [id, last - changes.length, changes.map((c) => c.author), changes.map((c) => JSON.stringify(c.update))]);
-      await client.query("SELECT pg_notify($1, $2)", [CHANNEL, JSON.stringify({ t: "changed", from, id })]);
-      await client.query("COMMIT");
-      return last;
-    } catch (e) {
-      broken = e as Error;
-      await client.query("ROLLBACK").catch(() => undefined);
-      throw e;
-    } finally {
-      client.off("error", died);
-      client.release(broken);
+  async #appendAll(): Promise<void> {
+    this.#appending = true;
+    while (this.#appends.length > 0) {
+      const all = this.#appends;
+      this.#appends = [];
+      try {
+        const last = await this.#save(all);
+        for (const a of all) {
+          const seq = last.get(a.id)!;
+          a.done(seq);
+          // Not in the same transaction: PostgreSQL finishes transactions with news one after the other. If
+          // this server dies right here, the others notice the change a few seconds later by themselves.
+          const news = { t: "changed", from: a.from, id: a.id, last: seq };
+          const whole = { ...news, updates: a.changes.map((c) => c.update) };
+          this.tell(Buffer.byteLength(JSON.stringify(whole)) < NEWS_LIMIT ? whole : news);
+        }
+      } catch (e) {
+        for (const a of all) a.failed(e);
+      }
     }
+    this.#appending = false;
+  }
+
+  /**
+   * One statement, so all of it happens or nothing. The rows of the documents stay locked until the end, so
+   * numbers are given out without gaps and in the order in which they become visible. Locking them in the
+   * order of their ids keeps two servers from blocking each other. A room never has two saves waiting.
+   */
+  async #save(all: Append[]): Promise<Map<string, number>> {
+    const lines = all.flatMap((a) => a.changes.map((c, k) => ({ id: a.id, k: k + 1, author: c.author, body: JSON.stringify(c.update) })));
+    const { rows } = await this.#pool.query({
+      name: "append",
+      text: `
+        WITH input AS (
+          SELECT * FROM unnest($1::uuid[], $2::int[]) AS t (id, n)
+        ), locked AS MATERIALIZED (
+          SELECT d.id FROM documents d JOIN input USING (id) ORDER BY d.id FOR UPDATE OF d
+        ), document AS (
+          UPDATE documents d SET last_seq = d.last_seq + input.n
+          FROM input JOIN locked USING (id) WHERE d.id = input.id
+          RETURNING d.id, d.last_seq, input.n
+        ), saved AS (
+          INSERT INTO updates (document_id, seq, author, body)
+          SELECT document.id, last_seq - n + k, author, body
+          FROM document JOIN unnest($3::uuid[], $4::int[], $5::text[], $6::text[]) AS line (id, k, author, body) USING (id)
+        )
+        SELECT id, last_seq FROM document`,
+      values: [all.map((a) => a.id), all.map((a) => a.changes.length), lines.map((l) => l.id), lines.map((l) => l.k), lines.map((l) => l.author), lines.map((l) => l.body)],
+    });
+    return new Map(rows.map((r) => [r.id as string, Number(r.last_seq)]));
   }
 
   async saveSnapshot(id: string, seq: number, all: Update): Promise<void> {
@@ -159,9 +210,21 @@ export class Store {
     return (await this.message(message.id))!;
   }
 
-  /** News for the other servers. Not stored, so only for things that may get lost, such as cursors. */
-  async tell(news: object): Promise<void> {
-    await this.#pool.query("SELECT pg_notify($1, $2)", [CHANNEL, JSON.stringify(news)]);
+  /** News for the other servers. It may get lost, so nothing may depend on it alone. */
+  tell(news: object): void {
+    this.#news.push(JSON.stringify(news));
+    if (!this.#telling) void this.#tellAll();
+  }
+
+  /** One trip at a time, so the news stays in order, and everything new goes along with the next one. */
+  async #tellAll(): Promise<void> {
+    this.#telling = true;
+    while (this.#news.length > 0) {
+      const all = this.#news;
+      this.#news = [];
+      await this.#pool.query({ name: "tell", text: `SELECT pg_notify('${CHANNEL}', news) FROM unnest($1::text[]) AS news`, values: [all] }).catch(() => undefined);
+    }
+    this.#telling = false;
   }
 
   /** Hears what other servers tell. Calls `again` after a lost connection, because news may have been missed. */
